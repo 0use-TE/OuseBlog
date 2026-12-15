@@ -1,13 +1,19 @@
-name: Generate Index
+name: Generate Index & Deploy Pages
 
 on:
   push:
     branches: [ main ]
   workflow_dispatch: # 允许手动触发
 
-# 核心权限设置：允许 Action 推送代码
+# 核心权限设置：允许 Action 推送代码并部署 GitHub Pages
 permissions:
   contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -28,6 +34,30 @@ jobs:
       - name: Run generator
         run: dotnet run App.cs
 
+      - name: Stage GitHub Pages artifact
+        run: |
+          mkdir -p _site
+          rsync -a \
+            --exclude='.git' \
+            --exclude='.github' \
+            --exclude='.claude' \
+            --exclude='.vscode' \
+            --exclude='.gitignore' \
+            --exclude='logs' \
+            --exclude='App.cs' \
+            --exclude='LICENSE' \
+            --exclude='_site' \
+            ./ _site/
+          touch _site/.nojekyll
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
       - name: Push to generated branch
         run: |
           # 1. 临时保存生成的索引文件
@@ -42,10 +72,10 @@ jobs:
           # 3. 强制切换到孤立分支 generated
           # 如果分支已存在，此操作会重置该分支
           git checkout --orphan generated
-          
+
           # 4. 清空暂存区的所有 main 分支内容
           git rm -rf .
-          
+
           # 5. 还原索引文件
           cp temp_data/* ./
           rm -rf temp_data
@@ -54,6 +84,17 @@ jobs:
           git add index.json
           [ -f index.html ] && git add index.html
           git commit -m "chore: auto-update index [skip ci]"
-          
+
           # 使用 GITHUB_TOKEN 确保有权限推送
           git push -f origin generated
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
